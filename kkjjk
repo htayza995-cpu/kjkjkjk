@@ -1,0 +1,423 @@
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local SoundService = game:GetService("SoundService")
+local Debris = game:GetService("Debris")
+local StarterGui = game:GetService("StarterGui")
+local lp = Players.LocalPlayer
+local PlayerGui = lp:WaitForChild("PlayerGui")
+
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+local Window = Rayfield:CreateWindow({
+    Name = "Auto Block BTZ Script",
+    LoadingTitle = "Loading Auto Block...",
+    LoadingSubtitle = "Enhanced with ESP",
+    ConfigurationSaving = {
+        Enabled = true,
+        FolderName = "AutoBlockBTZ",
+        FileName = "Config"
+    },
+    Discord = {Enabled = false},
+    KeySystem = false
+})
+
+local NoticeTab = Window:CreateTab("Notice", 4483362458)
+local AutoBlockTab = Window:CreateTab("Auto Block", 4483362458)
+local BDTab = Window:CreateTab("Better Detection", 4483362458)
+local PredictiveTab = Window:CreateTab("Predictive Auto Block", 4483362458)
+local ESPTab = Window:CreateTab("ESP", 4483362458)
+local MiscTab = Window:CreateTab("Misc", 4483362458)
+
+local autoBlockTriggerSounds = {
+    ["102228729296384"] = true, ["140242176732868"] = true, ["112809109188560"] = true,
+    ["136323728355613"] = true, ["115026634746636"] = true, ["84116622032112"] = true,
+    ["108907358619313"] = true, ["127793641088496"] = true, ["86174610237192"] = true,
+    ["95079963655241"] = true, ["101199185291628"] = true, ["119942598489800"] = true,
+    ["84307400688050"] = true, ["113037804008732"] = true, ["105200830849301"] = true,
+    ["75330693422988"] = true, ["82221759983649"] = true, ["81702359653578"] = true,
+    ["108610718831698"] = true, ["112395455254818"] = true, ["109431876587852"] = true,
+    ["109348678063422"] = true, ["85853080745515"] = true, ["12222216"] = true,
+    ["105840448036441"] = true, ["114742322778642"] = true,
+}
+
+local autoBlockTriggerAnims = {
+    "126830014841198", "126355327951215", "121086746534252", "18885909645",
+    "98456918873918", "105458270463374", "83829782357897", "125403313786645",
+    "118298475669935", "82113744478546", "70371667919898", "99135633258223",
+    "97167027849946", "109230267448394", "139835501033932", "126896426760253",
+    "109667959938617", "126681776859538", "129976080405072", "121293883585738",
+    "81639435858902", "137314737492715", "92173139187970"
+}
+
+local remotesFolder = ReplicatedStorage:WaitForChild("Remotes")
+local blockRemote = remotesFolder:WaitForChild("Block")
+local chargeRemote = remotesFolder:FindFirstChild("Charge")
+local cloneRemote = remotesFolder:FindFirstChild("Clone")
+
+local autoBlockOn = false
+local autoBlockAudioOn = false
+local detectionRange = 18
+local detectionRangeSq = detectionRange * detectionRange
+local facingCheckEnabled = true
+local customFacingDot = -0.3
+local messageWhenAutoBlockOn = false
+local messageWhenAutoBlock = "Auto Blocked!"
+local lastBlockTime = 0
+local blockCooldown = 0.5
+local autoblocktype = "Block"
+local _G.ShowCircles = false
+
+local killerNames = {"c00lkidd", "Jason", "JohnDoe", "1x1x1x1", "Noli", "Slasher"}
+local KillersFolder = workspace:WaitForChild("Players"):WaitForChild("Killers")
+
+local cachedPlayerGui = PlayerGui
+local cachedBlockBtn = nil
+
+local function refreshUIRefs()
+    local main = cachedPlayerGui:FindFirstChild("MainUI")
+    if main then
+        local ability = main:FindFirstChild("AbilityContainer")
+        cachedBlockBtn = ability and ability:FindFirstChild("Block")
+    end
+end
+
+refreshUIRefs()
+lp.CharacterAdded:Connect(function() task.wait(0.5); refreshUIRefs() end)
+
+local function SendNotif(title, text, duration)
+    StarterGui:SetCore("SendNotification", {Title = title, Text = text, Duration = duration or 3})
+end
+
+local function performBlock()
+    local now = tick()
+    if now - lastBlockTime < blockCooldown then return end
+    lastBlockTime = now
+
+    local success = false
+    if autoblocktype == "Block" and blockRemote then 
+        blockRemote:FireServer() 
+        success = true
+    elseif autoblocktype == "Charge" and chargeRemote then 
+        chargeRemote:FireServer() 
+        success = true
+    elseif autoblocktype == "7n7 Clone" and cloneRemote then 
+        cloneRemote:FireServer() 
+        success = true
+    end
+
+    if success then
+        if messageWhenAutoBlockOn then
+            local chatEvents = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+            if chatEvents then
+                local chatRemote = chatEvents:FindFirstChild("SayMessageRequest")
+                if chatRemote then chatRemote:FireServer(messageWhenAutoBlock, "All") end
+            end
+        end
+        SendNotif("Auto Block", "Triggered!", 1)
+    end
+end
+
+local function isFacing(localRoot, targetRoot)
+    if not facingCheckEnabled then return true end
+    local dx = localRoot.Position.X - targetRoot.Position.X
+    local dy = localRoot.Position.Y - targetRoot.Position.Y
+    local dz = localRoot.Position.Z - targetRoot.Position.Z
+    local mag = math.sqrt(dx*dx + dy*dy + dz*dz)
+    if mag == 0 then return true end
+    local invMag = 1 / mag
+    local ux, uy, uz = dx * invMag, dy * invMag, dz * invMag
+    local lv = targetRoot.CFrame.LookVector
+    local lx, ly, lz = lv.X, lv.Y, lv.Z
+    local dot = lx * ux + ly * uy + lz * uz
+    return dot > customFacingDot
+end
+
+local audioConnection = SoundService.SoundPlayed:Connect(function(sound)
+    if not autoBlockAudioOn or not sound.SoundId then return end
+    local soundIdStr = sound.SoundId:match("%d+")
+    if autoBlockTriggerSounds[soundIdStr] then
+        local source = sound.Parent
+        repeat
+            if source:IsA("BasePart") or source:IsA("Model") then break end
+            source = source.Parent
+        until not source
+        if source and source:IsA("BasePart") then
+            local playerChar = lp.Character
+            if not playerChar or not playerChar.PrimaryPart then return end
+            local playerPos = playerChar.PrimaryPart.Position
+            local dist = (source.Position - playerPos).Magnitude
+            if dist * dist <= detectionRangeSq then
+                local killerModel = source:FindFirstAncestorOfClass("Model")
+                if killerModel then
+                    local killerRoot = killerModel:FindFirstChild("HumanoidRootPart")
+                    if killerRoot and isFacing(playerChar.PrimaryPart, killerRoot) then
+                        performBlock()
+                    end
+                end
+            end
+        end
+    end
+end)
+
+local animConnection = RunService.Heartbeat:Connect(function()
+    if not autoBlockOn then return end
+    for _, killer in ipairs(KillersFolder:GetChildren()) do
+        if table.find(killerNames, killer.Name:lower()) and killer.PrimaryPart then
+            local humanoid = killer:FindFirstChild("Humanoid")
+            if humanoid then
+                for _, track in ipairs(humanoid:GetPlayingAnimationTracks()) do
+                    local animId = track.Animation.AnimationId:match("%d+")
+                    if table.find(autoBlockTriggerAnims, animId) then
+                        local playerChar = lp.Character
+                        if not playerChar or not playerChar.PrimaryPart then return end
+                        local playerPos = playerChar.PrimaryPart.Position
+                        local killerPos = killer.PrimaryPart.Position
+                        local dist = (killerPos - playerPos).Magnitude
+                        if dist * dist <= detectionRangeSq and isFacing(playerChar.PrimaryPart, killer.PrimaryPart) then
+                            performBlock()
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+NoticeTab:CreateParagraph({Title = "Welcome", Content = "Auto Block BTZ Script Loaded."})
+
+AutoBlockTab:CreateToggle({Name = "Auto Block (Animation)", CurrentValue = false, Flag = "AutoBlockAnim", Callback = function(Value) autoBlockOn = Value end})
+AutoBlockTab:CreateToggle({Name = "Auto Block (Audio)", CurrentValue = false, Flag = "AutoBlockAudio", Callback = function(Value) autoBlockAudioOn = Value end})
+AutoBlockTab:CreateToggle({Name = "Message When Blocking", CurrentValue = false, Flag = "MsgBlock", Callback = function(Value) messageWhenAutoBlockOn = Value end})
+AutoBlockTab:CreateInput({Name = "Block Message", PlaceholderText = "Auto Blocked!", RemoveTextAfterFocusLost = false, Flag = "MsgText", Callback = function(Text) messageWhenAutoBlock = Text end})
+AutoBlockTab:CreateButton({Name = "Toggle Block Type (Block/Charge/Clone)", Callback = function()
+    if autoblocktype == "Block" then autoblocktype = "Charge"; SendNotif("Type", "Charge", 2)
+    elseif autoblocktype == "Charge" then autoblocktype = "7n7 Clone"; SendNotif("Type", "7n7 Clone", 2)
+    else autoblocktype = "Block"; SendNotif("Type", "Block", 2) end
+end})
+AutoBlockTab:CreateToggle({Name = "Enable Facing Check", CurrentValue = true, Flag = "FacingCheck", Callback = function(Value) facingCheckEnabled = Value end})
+AutoBlockTab:CreateInput({Name = "Facing DOT (-1 to 1)", PlaceholderText = "-0.3", RemoveTextAfterFocusLost = false, Flag = "FacingDOT", Callback = function(Text) customFacingDot = tonumber(Text) or -0.3 end})
+AutoBlockTab:CreateInput({Name = "Detection Range", PlaceholderText = "18", RemoveTextAfterFocusLost = false, Flag = "Range", Callback = function(Text)
+    detectionRange = tonumber(Text) or 18
+    detectionRangeSq = detectionRange * detectionRange
+end})
+
+local detectionCircles = {}
+local function addKillerCircle(killer)
+    if detectionCircles[killer] then return end
+    local hrp = killer:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    local circle = Instance.new("CylinderHandleAdornment")
+    circle.Name = "DetectionCircle"
+    circle.Adornee = hrp
+    circle.Color3 = Color3.fromRGB(255, 0, 0)
+    circle.AlwaysOnTop = true
+    circle.Transparency = 0.6
+    circle.Radius = detectionRange
+    circle.Height = 0.12
+    local yOffset = -(hrp.Size.Y / 2 + 0.05)
+    circle.CFrame = CFrame.new(0, yOffset, 0) * CFrame.Angles(math.rad(90), 0, 0)
+    circle.Parent = hrp
+    detectionCircles[killer] = circle
+end
+
+BDTab:CreateToggle({Name = "Show Detection Circles", CurrentValue = false, Flag = "ShowCircles", Callback = function(Value)
+    _G.ShowCircles = Value
+    for _, killer in ipairs(KillersFolder:GetChildren()) do
+        if Value then 
+            addKillerCircle(killer)
+        else 
+            local circle = detectionCircles[killer]
+            if circle then 
+                circle:Destroy() 
+                detectionCircles[killer] = nil 
+            end
+        end
+    end
+end})
+
+local circleUpdateConnection = RunService.Heartbeat:Connect(function()
+    for killer, circle in pairs(detectionCircles) do
+        if circle and circle.Parent then 
+            circle.Radius = detectionRange 
+        end
+    end
+end)
+
+KillersFolder.ChildAdded:Connect(function(killer)
+    if _G.ShowCircles then 
+        task.wait(0.1) 
+        addKillerCircle(killer) 
+    end
+end)
+KillersFolder.ChildRemoved:Connect(function(killer)
+    local circle = detectionCircles[killer]
+    if circle then 
+        circle:Destroy() 
+        detectionCircles[killer] = nil 
+    end
+end)
+
+local predictiveOn = false
+local predConnection
+local PRED_TIME = 0.2
+PredictiveTab:CreateToggle({Name = "Predictive Block (Velocity)", CurrentValue = false, Flag = "Predictive", Callback = function(Value)
+    predictiveOn = Value
+    if Value then
+        predConnection = RunService.Heartbeat:Connect(function()
+            if not predictiveOn then return end
+            for _, killer in ipairs(KillersFolder:GetChildren()) do
+                local hrp = killer:FindFirstChild("HumanoidRootPart")
+                if hrp and lp.Character and lp.Character.PrimaryPart then
+                    local vel = hrp.AssemblyLinearVelocity
+                    local predPos = hrp.Position + vel * PRED_TIME
+                    local playerPos = lp.Character.PrimaryPart.Position
+                    local dist = (predPos - playerPos).Magnitude
+                    if dist <= detectionRange and isFacing(lp.Character.PrimaryPart, hrp) then
+                        performBlock()
+                    end
+                end
+            end
+        end)
+    else
+        if predConnection then predConnection:Disconnect(); predConnection = nil end
+    end
+end})
+
+local espHighlights = {killers = {}, survivors = {}, items = {}, generators = {}}
+local espToggles = {killers = false, survivors = false, items = false, generators = false}
+
+local function createHighlight(parent, color, name)
+    local highlight = Instance.new("Highlight")
+    highlight.FillColor = color
+    highlight.OutlineColor = color
+    highlight.FillTransparency = 0.5
+    highlight.OutlineTransparency = 0
+    highlight.Parent = parent
+    if name then
+        local billboard = Instance.new("BillboardGui")
+        billboard.Size = UDim2.new(0, 100, 0, 50)
+        billboard.StudsOffset = Vector3.new(0, 3, 0)
+        billboard.Parent = parent
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, 0, 1, 0)
+        label.BackgroundTransparency = 1
+        label.Text = name
+        label.TextColor3 = Color3.new(1,1,1)
+        label.TextStrokeTransparency = 0
+        label.TextScaled = true
+        label.Parent = billboard
+    end
+    return highlight
+end
+
+local function updateESP()
+    -- Killers
+    if espToggles.killers then
+        for _, killer in ipairs(KillersFolder:GetChildren()) do
+            if not espHighlights.killers[killer] then
+                espHighlights.killers[killer] = createHighlight(killer, Color3.fromRGB(255, 0, 0), killer.Name)
+            end
+        end
+    else
+        for killer, hl in pairs(espHighlights.killers) do 
+            if hl then hl:Destroy() end 
+        end
+        espHighlights.killers = {}
+    end
+
+    -- Survivors
+    if espToggles.survivors then
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= lp and player.Character and not table.find(killerNames, player.Name:lower()) then
+                local survivor = player.Character
+                if not espHighlights.survivors[survivor] then
+                    espHighlights.survivors[survivor] = createHighlight(survivor, Color3.fromRGB(0, 255, 0), player.Name)
+                end
+            end
+        end
+    else
+        for survivor, hl in pairs(espHighlights.survivors) do 
+            if hl then hl:Destroy() end 
+        end
+        espHighlights.survivors = {}
+    end
+
+    -- Items (filter workspace for potential items)
+    if espToggles.items then
+        for _, obj in ipairs(workspace:GetChildren()) do
+            if (obj:IsA("Tool") or obj.Name:lower():find("item") or obj:IsA("Part")) and not obj:IsA("Model") then
+                if not espHighlights.items[obj] then
+                    espHighlights.items[obj] = createHighlight(obj, Color3.fromRGB(0, 0, 255), "Item")
+                end
+            end
+        end
+    else
+        for item, hl in pairs(espHighlights.items) do 
+            if hl then hl:Destroy() end 
+        end
+        espHighlights.items = {}
+    end
+
+    -- Generators
+    local gensFolder = workspace:FindFirstChild("Generators")
+    if espToggles.generators and gensFolder then
+        for _, gen in ipairs(gensFolder:GetChildren()) do
+            if not espHighlights.generators[gen] then
+                espHighlights.generators[gen] = createHighlight(gen, Color3.fromRGB(255, 255, 0), "Generator")
+            end
+        end
+    else
+        for gen, hl in pairs(espHighlights.generators) do 
+            if hl then hl:Destroy() end 
+        end
+        espHighlights.generators = {}
+    end
+end
+
+ESPTab:CreateToggle({Name = "ESP Killers", CurrentValue = false, Flag = "ESPKillers", Callback = function(Value)
+    espToggles.killers = Value
+    updateESP()
+end})
+ESPTab:CreateToggle({Name = "ESP Survivors", CurrentValue = false, Flag = "ESPSurvivors", Callback = function(Value)
+    espToggles.survivors = Value
+    updateESP()
+end})
+ESPTab:CreateToggle({Name = "ESP Items", CurrentValue = false, Flag = "ESPItems", Callback = function(Value)
+    espToggles.items = Value
+    updateESP()
+end})
+ESPTab:CreateToggle({Name = "ESP Generators", CurrentValue = false, Flag = "ESPGenerators", Callback = function(Value)
+    espToggles.generators = Value
+    updateESP()
+end})
+
+-- ESP Updates
+Players.PlayerAdded:Connect(function(player)
+    player.CharacterAdded:Connect(updateESP)
+end)
+for _, player in ipairs(Players:GetPlayers()) do
+    if player.Character then updateESP() end
+end
+workspace.ChildAdded:Connect(updateESP)
+workspace.ChildRemoved:Connect(updateESP)
+KillersFolder.ChildAdded:Connect(updateESP)
+KillersFolder.ChildRemoved:Connect(updateESP)
+
+MiscTab:CreateButton({Name = "Unload Script", Callback = function()
+    if audioConnection then audioConnection:Disconnect() end
+    if animConnection then animConnection:Disconnect() end
+    if predConnection then predConnection:Disconnect() end
+    if circleUpdateConnection then circleUpdateConnection:Disconnect() end
+    for _, tbl in pairs(espHighlights) do
+        for _, hl in pairs(tbl) do 
+            if hl then hl:Destroy() end 
+        end
+    end
+    for _, circle in pairs(detectionCircles) do 
+        if circle then circle:Destroy() end 
+    end
+    detectionCircles = {}
+    Rayfield:Destroy()
+end})
